@@ -1,0 +1,2 @@
+member_id,member_name,agent_name,enrollment_date,flight_date,tier_code,dob,member_type,state,country,postal_code,is_active,age,stale_member,source_file,source_row_number,batch_id,source_updated_at,ingestion_timestamp,is_valid,validation_errors,record_hash
+2,Jonnathan,,,2022-01-05,GLD,1997-12-13,,,AUS,,,29,True,AUS.xlsx,3,SAMPLE_SNAPSHOT,,2026-12-15T20:09:08.718068+05:30,False,MISSING_OR_INVALID_ENROLLMENT_DATE,f84fcbf3b4c803ad56d357b1a2e7f3cc86a25d32c9b867e7ccf1db2fe8f2d357
