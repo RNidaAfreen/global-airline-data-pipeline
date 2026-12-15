@@ -1,5 +1,6 @@
--- Flatten one JSON document per row in raw_redemption into one row per redemption.
--- JSON example: {member_id, feed_date, redemptions:[{txn_id, txn_date, ...}, ...]}
+
+-- Extract individual redemption transactions from the JSON payload.
+-- Each element in the redemptions array is stored as a separate row.
 CREATE TEMP TABLE parsed_redemptions AS
 SELECT
   JSON_VALUE(r.payload, '$.member_id') AS member_id,
@@ -15,7 +16,10 @@ SELECT
 FROM `skypoints.raw_redemption` r
 CROSS JOIN UNNEST(JSON_QUERY_ARRAY(r.payload, '$.redemptions')) AS txn;
 
--- Idempotent transaction upsert: txn_id is assumed globally unique.
+
+-- Keep one latest record per transaction and apply an upsert
+-- to avoid inserting the same transaction more than once.
+-- This assumes txn_id is globally unique.
 MERGE `skypoints.fact_redemption` T
 USING (
   SELECT * EXCEPT(rn)
@@ -25,10 +29,10 @@ USING (
       ROW_NUMBER() OVER (
         PARTITION BY txn_id
         ORDER BY
-        feed_date DESC,
-        ingestion_timestamp DESC,
-        batch_id DESC,
-        source_file DESC
+          feed_date DESC,
+          ingestion_timestamp DESC,
+          batch_id DESC,
+          source_file DESC
       ) AS rn
     FROM parsed_redemptions p
     WHERE txn_id IS NOT NULL
@@ -71,7 +75,8 @@ VALUES (
   S.ingestion_timestamp
 );
 
--- Identify member IDs with conflicting countries in the same batch.
+
+-- Identify member IDs associated with multiple countries in the same batch.
 WITH ambiguous_member_batches AS (
   SELECT batch_id, member_id
   FROM `skypoints.stg_member`
@@ -79,7 +84,7 @@ WITH ambiguous_member_batches AS (
   HAVING COUNT(DISTINCT country) > 1
 ),
 
--- Find the latest profile record for each member.
+-- Select the latest available profile record for each member.
 candidate_latest_member AS (
   SELECT *
   FROM `skypoints.stg_member`
@@ -94,7 +99,7 @@ candidate_latest_member AS (
   ) = 1
 ),
 
--- Exclude profiles with ambiguous latest country assignments.
+-- Exclude profiles where the latest country assignment is ambiguous.
 latest_valid_member AS (
   SELECT c.*
   FROM candidate_latest_member c
@@ -106,7 +111,7 @@ latest_valid_member AS (
   )
 )
 
--- Join transactions to the latest valid member profile.
+-- Enrich redemption transactions with the latest available member details.
 SELECT
   t.*,
   m.member_name,

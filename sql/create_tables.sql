@@ -1,9 +1,4 @@
-
--- ============================================================
--- SKYPOINTS: TABLE CREATION
--- ============================================================
-
--- 1. Raw member data from flat files.
+-- Create the raw member table to retain records received from source files.
 CREATE TABLE IF NOT EXISTS `skypoints.raw_member` (
   batch_id STRING NOT NULL,
   source_file STRING NOT NULL,
@@ -27,7 +22,7 @@ PARTITION BY DATE(ingestion_timestamp)
 CLUSTER BY source_country, raw_member_id;
 
 
--- 2. Rejected member records.
+-- Store member records that fail validation for further investigation.
 CREATE TABLE IF NOT EXISTS `skypoints.rejected_member` (
   batch_id STRING NOT NULL,
   source_file STRING NOT NULL,
@@ -41,7 +36,7 @@ PARTITION BY DATE(ingestion_timestamp)
 CLUSTER BY source_country, batch_id;
 
 
--- 3. Standardized member staging table.
+-- Store standardized member records after initial data preparation.
 CREATE TABLE IF NOT EXISTS `skypoints.stg_member` (
   member_id STRING NOT NULL,
   member_name STRING NOT NULL,
@@ -68,7 +63,7 @@ PARTITION BY enrollment_date
 CLUSTER BY country, member_id;
 
 
--- 4. Country-specific member tables.
+-- Create separate current member tables for each country.
 CREATE TABLE IF NOT EXISTS `skypoints.table_india`
 LIKE `skypoints.stg_member`;
 
@@ -79,7 +74,7 @@ CREATE TABLE IF NOT EXISTS `skypoints.table_australia`
 LIKE `skypoints.stg_member`;
 
 
--- 5. Raw semi-structured redemption JSON feed.
+-- Retain the original JSON payloads received from redemption partners.
 CREATE TABLE IF NOT EXISTS `skypoints.raw_redemption` (
   batch_id STRING NOT NULL,
   source_file STRING,
@@ -90,7 +85,7 @@ PARTITION BY DATE(ingestion_timestamp)
 CLUSTER BY batch_id;
 
 
--- 6. Flattened redemption transaction table.
+-- Store redemption data at transaction level after JSON flattening.
 CREATE TABLE IF NOT EXISTS `skypoints.fact_redemption` (
   txn_id STRING NOT NULL,
   member_id STRING NOT NULL,
@@ -107,7 +102,7 @@ PARTITION BY txn_date
 CLUSTER BY member_id, txn_id;
 
 
--- 7. File processing audit table.
+-- Track file processing counts, execution status and errors.
 CREATE TABLE IF NOT EXISTS `skypoints.file_audit` (
   batch_id STRING NOT NULL,
   source_file STRING,

@@ -1,13 +1,13 @@
 
 -- ============================================================
--- SKYPOINTS: DATA QUALITY VALIDATIONS
+-- SKYPOINTS: DATA QUALITY CHECKS
 -- ============================================================
 
--- Use one consistent business date for reproducible validation.
+-- Use a consistent date across all date-related validations.
 DECLARE as_of_date DATE DEFAULT CURRENT_DATE();
 
 
--- 1. Mandatory member fields.
+-- 1. Check required member fields.
 SELECT *
 FROM `skypoints.stg_member`
 WHERE member_id IS NULL OR TRIM(member_id) = ''
@@ -16,7 +16,7 @@ WHERE member_id IS NULL OR TRIM(member_id) = ''
    OR country IS NULL OR TRIM(country) = '';
 
 
--- 2. Duplicate member IDs within the same batch.
+-- 2. Check for duplicate member IDs within a batch.
 SELECT
     batch_id,
     member_id,
@@ -26,8 +26,8 @@ GROUP BY batch_id, member_id
 HAVING COUNT(*) > 1;
 
 
--- 3. Member IDs appearing under multiple countries in the same batch.
--- Resolve these conflicts with the source owner before publication.
+-- 3. Identify member IDs associated with multiple countries in a batch.
+-- These conflicts should be reviewed with the source owner before loading.
 SELECT
     batch_id,
     member_id,
@@ -37,14 +37,14 @@ GROUP BY batch_id, member_id
 HAVING COUNT(DISTINCT country) > 1;
 
 
--- 4. Invalid or unexpected tier codes.
+-- 4. Check for unsupported tier codes.
 SELECT *
 FROM `skypoints.stg_member`
 WHERE tier_code IS NOT NULL
   AND tier_code NOT IN ('GLD', 'SLV', 'PLT');
 
 
--- 5. Implausible DOB / age.
+-- 5. Check for future dates of birth and implausible ages.
 SELECT *
 FROM `skypoints.stg_member`
 WHERE dob > as_of_date
@@ -54,21 +54,21 @@ WHERE dob > as_of_date
    );
 
 
--- 6. Future flight/enrollment dates.
+-- 6. Check for future flight and enrollment dates.
 SELECT *
 FROM `skypoints.stg_member`
 WHERE flight_date > as_of_date
    OR enrollment_date > as_of_date;
 
 
--- 7. Invalid or unexpected country codes.
+-- 7. Check for missing or unsupported country codes.
 SELECT *
 FROM `skypoints.stg_member`
 WHERE country IS NULL
    OR country NOT IN ('IND', 'USA', 'AUS');
 
 
--- 8. Redemption transaction quality.
+-- 8. Check mandatory redemption fields and invalid mileage values.
 SELECT *
 FROM `skypoints.fact_redemption`
 WHERE txn_id IS NULL OR TRIM(txn_id) = ''
@@ -78,7 +78,7 @@ WHERE txn_id IS NULL OR TRIM(txn_id) = ''
    OR miles_redeemed < 0;
 
 
--- 9. Duplicate redemption transaction IDs within a batch.
+-- 9. Check for duplicate transaction IDs within a batch.
 SELECT
     batch_id,
     txn_id,
@@ -88,8 +88,7 @@ GROUP BY batch_id, txn_id
 HAVING COUNT(*) > 1;
 
 
--- 10. Referential integrity:
--- Redemption members missing from the staging member profile.
+-- 10. Find redemption transactions without a matching member profile.
 SELECT
     t.member_id,
     COUNT(*) AS transactions

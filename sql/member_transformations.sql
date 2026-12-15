@@ -1,8 +1,9 @@
--- Set one consistent business date for reproducible backfills.
+-- Use a consistent date for age and stale-member calculations.
 DECLARE as_of_date DATE DEFAULT CURRENT_DATE();
 
--- Example staging derivation from typed staging columns.
--- In a production pipeline, populate these fields during the staging INSERT/MERGE.
+
+-- Calculate member age and identify members with no flight in the last 90 days.
+-- Missing DOB or flight dates remain NULL.
 UPDATE `skypoints.stg_member`
 SET
   age = CASE
@@ -16,8 +17,9 @@ SET
   END
 WHERE TRUE;
 
--- Identify member IDs appearing in multiple countries in the same batch.
--- These records must not be published until their identity is resolved.
+
+-- Find member IDs assigned to more than one country in the same batch.
+-- Such records are excluded from the country tables until the conflict is resolved.
 CREATE TEMP TABLE ambiguous_member_batches AS
 SELECT
   batch_id,
@@ -26,7 +28,9 @@ FROM `skypoints.stg_member`
 GROUP BY batch_id, member_id
 HAVING COUNT(DISTINCT country) > 1;
 
--- First identify the latest row for each member across all staged batches.
+
+-- Select the latest available record for each member across all batches.
+-- When the source update timestamp is unavailable, ingestion time is used.
 CREATE TEMP TABLE candidate_latest_member AS
 SELECT * EXCEPT(row_num)
 FROM (
@@ -45,8 +49,9 @@ FROM (
 )
 WHERE row_num = 1;
 
--- Exclude members whose latest batch has conflicting country records.
--- Do not fall back to an older country record.
+
+-- Keep only the latest records with an unambiguous country assignment.
+-- If the latest record is ambiguous, an older record is not used as a replacement.
 CREATE TEMP TABLE latest_member AS
 SELECT c.*
 FROM candidate_latest_member c
@@ -57,7 +62,8 @@ WHERE NOT EXISTS (
     AND a.member_id = c.member_id
 );
 
--- Identify members whose latest record is ambiguous.
+
+-- Identify members whose latest records have conflicting country assignments.
 CREATE TEMP TABLE ambiguous_latest_member_ids AS
 SELECT member_id
 FROM candidate_latest_member c
@@ -68,13 +74,14 @@ WHERE EXISTS (
     AND a.member_id = c.member_id
 );
 
--- IMPORTANT: This current-state movement logic assumes member_id is globally unique.
--- Run the cross-country collision validation in 04_data_quality.sql first.
--- Remove moved members from their former country table.
+
+-- Member movement is handled using member_id as the globally unique business key.
+-- Conflicting IDs must be reviewed before their records are published.
 
 BEGIN TRANSACTION;
 
--- Remove ambiguous members from all current country tables.
+
+-- Remove members with unresolved country assignments from the current country tables.
 DELETE FROM `skypoints.table_india`
 WHERE member_id IN (SELECT member_id FROM ambiguous_latest_member_ids);
 
@@ -84,7 +91,8 @@ WHERE member_id IN (SELECT member_id FROM ambiguous_latest_member_ids);
 DELETE FROM `skypoints.table_australia`
 WHERE member_id IN (SELECT member_id FROM ambiguous_latest_member_ids);
 
--- Remove members from their previous country when they have moved.
+
+-- Remove members from their previous country when their latest record shows a move.
 DELETE FROM `skypoints.table_india`
 WHERE member_id IN (SELECT member_id FROM latest_member WHERE country != 'IND');
 
@@ -94,7 +102,8 @@ WHERE member_id IN (SELECT member_id FROM latest_member WHERE country != 'USA');
 DELETE FROM `skypoints.table_australia`
 WHERE member_id IN (SELECT member_id FROM latest_member WHERE country != 'AUS');
 
--- Upsert the latest snapshot into each country table.
+
+-- Insert new members and update existing members in the India table.
 MERGE `skypoints.table_india` T
 USING (SELECT * FROM latest_member WHERE country = 'IND') S
 ON T.member_id = S.member_id
@@ -118,6 +127,8 @@ WHEN MATCHED THEN UPDATE SET
   record_hash = S.record_hash
 WHEN NOT MATCHED THEN INSERT ROW;
 
+
+-- Insert new members and update existing members in the USA table.
 MERGE `skypoints.table_usa` T
 USING (SELECT * FROM latest_member WHERE country = 'USA') S
 ON T.member_id = S.member_id
@@ -141,6 +152,8 @@ WHEN MATCHED THEN UPDATE SET
   record_hash = S.record_hash
 WHEN NOT MATCHED THEN INSERT ROW;
 
+
+-- Insert new members and update existing members in the Australia table.
 MERGE `skypoints.table_australia` T
 USING (SELECT * FROM latest_member WHERE country = 'AUS') S
 ON T.member_id = S.member_id
@@ -163,5 +176,6 @@ WHEN MATCHED THEN UPDATE SET
   ingestion_timestamp = S.ingestion_timestamp,
   record_hash = S.record_hash
 WHEN NOT MATCHED THEN INSERT ROW;
+
 
 COMMIT TRANSACTION;

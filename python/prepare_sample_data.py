@@ -1,7 +1,8 @@
-"""Normalize the three supplied country workbooks into one canonical CSV.
 
-USA dates are interpreted as MMDDYYYY based on the sample values.
-India/Australia date cells are parsed as Excel dates or ISO strings.
+"""Prepare a standardized member dataset from the three country workbooks.
+
+USA date values are interpreted as MMDDYYYY based on the supplied samples.
+India and Australia dates are read from Excel date cells or date strings.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ def _clean(value: Any) -> str | None:
 
 
 def parse_date(value: Any, usa_numeric: bool = False) -> date | None:
-    """Parse Excel dates, ISO strings, or USA numeric MMDDYYYY values safely."""
+    """Convert supported date values into Python dates."""
     if pd.isna(value):
         return None
     if isinstance(value, (pd.Timestamp, datetime)):
@@ -61,7 +62,7 @@ def normalize_workbook(path: str, country: str, as_of_date: date, batch_id: str,
     source_file = Path(path).name
 
     for idx, row in df.iterrows():
-        # Source-specific column mapping.
+        # Map each country's source columns to the standard member structure.
         if country == "IND":
             raw = {
                 "member_id": row.get("ID"),
@@ -168,7 +169,8 @@ def prepare(ind_path: str, usa_path: str, aus_path: str, output_dir: str,
         all_rows.extend(rows)
         all_issues.extend(issues)
 
-    # A cross-country collision is a review/blocking issue, not proof of a member move.
+    # Flag IDs found in multiple countries within the same snapshot.
+    # These require review and should not automatically be treated as member moves.
     id_countries: dict[tuple[str, str], set[str]] = {}
     for row in all_rows:
         if row["member_id"]:

@@ -1,18 +1,21 @@
 # SkyPoints — Data Engineer Technical Assessment
 
-Reference implementation using **BigQuery SQL + Python**. Snowflake is not required by the assessment; it is mentioned only as an example. This implementation uses technologies aligned with the candidate's existing GCP/BigQuery experience.
+A data engineering reference implementation using **Python and Google BigQuery SQL** for airline loyalty member data processing and redemption transaction handling.
 
-## Scope
+The solution demonstrates data standardization, validation, transformation, current-state processing, JSON flattening and data quality checks. Snowflake is not required for this implementation; BigQuery is used in line with the GCP-based solution approach.
 
-- Standardize the India, USA and Australia member workbooks into a common staging layout.
-- Preserve source values and file lineage in the raw layer.
-- Parse dates safely; quarantine malformed mandatory dates.
-- Derive `age` and `stale_member` using a configurable as-of date.
-- Demonstrate country-specific current-state tables and latest-record-wins processing.
-- Flatten nested partner redemption JSON into transaction-level rows.
-- Include data-quality queries and Python unit tests.
+## Project Scope
 
-## Important findings from the supplied sample workbooks
+- Standardize India, USA and Australia member workbooks into a common staging structure.
+- Define raw, staging and target tables in BigQuery to support source data retention and traceability.
+- Parse source dates safely and identify records with invalid mandatory dates.
+- Calculate member age and stale-member status using a configurable business date.
+- Demonstrate latest-record-wins processing and country-specific current-state tables.
+- Flatten nested partner redemption JSON into transaction-level records.
+- Implement data quality validation queries.
+- Prepare Python unit tests for the local data preparation process.
+
+## Findings from the Supplied Sample Workbooks
 
 | Source | Rows | Findings |
 |---|---:|---|
@@ -20,66 +23,159 @@ Reference implementation using **BigQuery SQL + Python**. Snowflake is not requi
 | USA | 3 | 5 columns; dates are numeric MMDDYYYY values without leading zero padding |
 | AUS | 3 | 6 columns; Mike has no DOB; Jonnathan has invalid enrollment date `2021-13-13` |
 
-All three files contain IDs `1`, `2`, and `3`, but the names differ. This is a material identity issue: the assessment requires latest-record-wins when a member changes country, which is only safe if `member_id` is globally unique and stable across countries. The sample does not establish that. The Python and SQL checks flag an ID appearing in more than one country within the same batch/snapshot. Historical country changes across different batches are expected and are handled by latest-record-wins.
+All three files contain IDs `1`, `2` and `3`, but the member names differ.
 
-## Canonical staging columns
+This creates an identity issue. The latest-record-wins approach for country movement assumes that `member_id` is globally unique and stable across countries. The supplied sample does not establish this.
 
-`member_id STRING`, `member_name STRING`, `enrollment_date DATE`, `flight_date DATE`, `tier_code STRING`, `dob DATE`, `member_type STRING`, `state STRING`, `country STRING`, `postal_code STRING`, `is_active STRING`, `age INT64`, `stale_member BOOL`, plus `source_file`, `batch_id`, `source_updated_at`, and `ingestion_timestamp`.
+The Python and SQL validations identify member IDs appearing in multiple countries within the same batch. These collisions require investigation and should not automatically be treated as country movements.
 
-Missing optional fields are NULL. Country is derived from the supplied country-specific file because these workbooks do not consistently contain a country column. No values are fabricated.
+Historical country changes across different batches can be handled using the latest-record-wins approach, provided the member ID is a reliable global business key.
 
-## Date and business-rule assumptions
+## Canonical Staging Structure
 
-1. USA numeric dates are interpreted as `MMDDYYYY` (e.g. `6152022` => 2022-06-15), based on the values in the workbook. Confirm this with the source owner.
-2. India and Australia date cells are read as Excel dates; ISO date strings are parsed as ISO.
-3. `age` is calculated as completed years as of `@as_of_date`, not simply year subtraction.
-4. `stale_member` is TRUE when `DATE_DIFF(@as_of_date, flight_date, DAY) > 90`; NULL flight date yields NULL.
-5. The supplied files have no source update timestamp. The example uses ingestion timestamp as a tie-breaker, but a true source `last_updated_at` / effective timestamp is preferred.
-6. Member ID should be a globally stable business key for cross-country movement. If IDs are country-local, the source must provide a global member key; `(country, member_id)` cannot identify a move between countries.
+The standardized member structure includes:
 
-## Run locally
+- `member_id`
+- `member_name`
+- `agent_name`
+- `enrollment_date`
+- `flight_date`
+- `tier_code`
+- `dob`
+- `member_type`
+- `state`
+- `country`
+- `postal_code`
+- `is_active`
+- `age`
+- `stale_member`
+- `source_file`
+- `source_row_number`
+- `batch_id`
+- `source_updated_at`
+- `ingestion_timestamp`
+- `record_hash`
 
-Requires Python 3.10+ and packages listed in `requirements.txt`.
+Missing optional source fields are represented as NULL. Country is derived from the corresponding source workbook because the supplied workbooks do not consistently contain a country column.
+
+No missing source values are fabricated.
+
+## Date and Business Rule Assumptions
+
+1. USA numeric dates are interpreted as `MMDDYYYY`, based on the supplied sample values. For example, `6152022` is interpreted as `2022-06-15`. This assumption should be confirmed with the source owner.
+2. India and Australia date values are read from Excel date cells or parsed from date strings.
+3. Member age is calculated in completed years using the configured as-of date.
+4. A member is considered stale when the last flight date is more than 90 days before the as-of date. A missing flight date results in NULL.
+5. The supplied workbooks do not contain a source update timestamp. The implementation uses ingestion timestamp as a fallback for record ordering. A source-provided update timestamp would be preferable in production.
+6. Member ID is assumed to be a globally stable business key for cross-country movement. If IDs are country-specific, the source system must provide a global member identifier.
+
+## Local Setup and Execution
+
+### Requirements
+
+- Python 3.10 or later
+- Packages listed in `requirements.txt`
+
+### Install dependencies
 
 ```bash
 python -m pip install -r requirements.txt
-python python/prepare_sample_data.py \
-  --ind "IND.xlsx" --usa "USA.xlsx" --aus "AUS.xlsx" \
-  --output-dir output --as-of-date 2026-12-14 --batch-id SAMPLE_SNAPSHOT
-
-python -m unittest discover -s tests -v
 ```
 
-The script writes:
-- `member_staging.csv` — standardized records that pass mandatory-field/date parsing.
-- `rejected_records.csv` — rows that fail mandatory checks (for example, Jonnathan's invalid Australian enrollment date).
-- `data_quality_issues.csv` — row-level validation issues plus same-snapshot cross-country ID collisions.
+### Run the Python data preparation script
 
-The script does not connect to GCP or incur cloud costs. Load the generated CSV to BigQuery using the UI, `bq load`, or a GCS + `LOAD DATA` workflow.
+Run the following command from the project root:
 
-## BigQuery setup
+```bash
+python python/prepare_sample_data.py --ind input/IND.xlsx --usa input/USA.xlsx --aus input/AUS.xlsx --output-dir output --as-of-date 2026-12-14 --batch-id SAMPLE_SNAPSHOT
+```
 
-1. Create a GCP project and dataset named `skypoints` (or replace the dataset name in SQL).
-2. Run `sql/01_create_tables.sql`.
-3. Load standardized records into `skypoints.stg_member` after landing raw source data.
-4. Run `sql/02_member_transformations.sql`.
-5. Run `sql/03_redemption_json.sql` after loading raw JSON payloads to `skypoints.raw_redemption`.
-6. Run `sql/04_data_quality.sql` and review every returned issue.
+### Run unit tests
 
-## Suggested live demonstration
+```bash
+python -m pytest -q
+```
 
-1. Show source workbook profiling and the standardized output.
-2. Explain why the USA date values need zero-padding before `MMDDYYYY` parsing.
-3. Show the invalid Australian enrollment date being flagged without crashing the batch.
-4. Show the age/stale calculations with a fixed as-of date.
-5. Show `ROW_NUMBER()` selecting the latest member record and explain the global-ID requirement.
-6. Show `UNNEST(JSON_QUERY_ARRAY(...))` flattening redemption arrays.
-7. Run the validation queries and explain how failures are handled.
+The Python script generates the following files in the `output` directory:
 
-## Engineering notes
+| Output file | Purpose |
+|---|---|
+| `member_staging.csv` | Standardized records that pass mandatory field and date checks |
+| `rejected_records.csv` | Records that fail mandatory validation |
+| `data_quality_issues.csv` | Validation issues, including cross-country ID collisions |
 
-- Raw data should be immutable and retain original payload, source filename, batch ID and ingestion timestamp.
-- Use batch-level audit counts: source rows, accepted rows, rejected rows and loaded rows.
-- Make loads idempotent using stable batch IDs and transaction IDs.
-- For large volumes, use GCS landing, BigQuery batch loads, partitioning on ingestion/business date where appropriate, clustering on member/transaction keys, and incremental `MERGE`; avoid row-by-row Python processing.
-- The country tables represent current-state snapshots. If full history is required, use a separate history table or SCD Type 2 model.
+The supplied sample data produces 8 accepted member records and 4 data quality issues.
+
+The local Python implementation prepares the standardized CSV files and does not directly connect to GCP or incur cloud costs.
+
+## BigQuery Implementation
+
+The SQL scripts define the table structures, member transformations, redemption processing and data quality checks.
+
+Run the scripts in the following order after creating the `skypoints` dataset:
+
+1. `sql/create_tables.sql` — creates raw, staging, country-specific and redemption tables.
+2. Load the standardized member data into `skypoints.stg_member` and source payloads into the appropriate raw tables.
+3. `sql/member_transformations.sql` — calculates derived fields, identifies the latest member records and updates country-specific current-state tables.
+4. Load redemption JSON payloads into `skypoints.raw_redemption`.
+5. `sql/redemption_json.sql` — flattens redemption JSON, merges transactions and joins member profile details.
+6. `sql/data_quality.sql` — runs data quality checks and identifies records requiring investigation.
+
+The SQL scripts are prepared as a BigQuery implementation. They have not been executed against a live GCP project as part of the local Python test run.
+
+## Suggested Live Demonstration
+
+1. Show the three source workbooks and explain the differences in their structures.
+2. Demonstrate the USA date parsing and the need to handle missing leading zeros.
+3. Show how the invalid Australian enrollment date is identified and rejected.
+4. Explain the age and stale-member calculations using a fixed as-of date.
+5. Demonstrate `ROW_NUMBER()` to identify the latest member record and explain the global member ID requirement.
+6. Explain how `UNNEST(JSON_QUERY_ARRAY(...))` converts nested redemption arrays into transaction-level records.
+7. Demonstrate the validation queries and explain how data quality issues are identified.
+
+## Engineering Considerations
+
+- Retain original source records and metadata in the raw layer for traceability.
+- Maintain batch-level audit counts for source, accepted, rejected and loaded records.
+- Use stable batch identifiers and transaction keys to support idempotent processing.
+- For larger data volumes, use GCS for source landing and BigQuery batch loads rather than row-by-row Python processing.
+- Use partitioning and clustering where appropriate to improve query performance and manage processing costs.
+- Prefer incremental `MERGE` operations over unnecessary full-table reloads.
+- The country-specific tables represent the latest current-state member records. A separate history table or SCD Type 2 model can be introduced when historical tracking is required.
+
+## Project Structure
+
+```text
+global-airline-data-pipeline/
+│
+├── input/
+│   ├── IND.xlsx
+│   ├── USA.xlsx
+│   └── AUS.xlsx
+│
+├── python/
+│   └── prepare_sample_data.py
+│
+├── sql/
+│   ├── create_tables.sql
+│   ├── member_transformations.sql
+│   ├── redemption_json.sql
+│   └── data_quality.sql
+│
+├── tests/
+│   └── test_prepare_sample_data.py
+│
+├── docs/
+│   ├── architecture.md
+│   ├── commit_plan.md
+│   └── test_results.txt
+│
+├── output/
+│   ├── member_staging.csv
+│   ├── rejected_records.csv
+│   └── data_quality_issues.csv
+│
+├── .gitignore
+├── README.md
+└── requirements.txt
+```
